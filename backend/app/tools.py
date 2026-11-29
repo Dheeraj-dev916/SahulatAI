@@ -289,9 +289,14 @@ def lookup_regional_office(
     if not office_doc:
         office_doc = db.get_office("khairpur")
 
-    svc_key = service_type if service_type in office_doc else "domicile_prc"
+    office_svc_map = {
+        "new_electricity_meter": "sepco_overbilling",
+        "new_gas_meter": "ssgc_complaint",
+    }
+    lookup_svc = office_svc_map.get(service_type, service_type)
+    svc_key = lookup_svc if lookup_svc in office_doc else "domicile_prc"
     svc_info = office_doc.get(svc_key, {})
-    workflow = db.get_workflow(svc_key) or {}
+    workflow = db.get_workflow(service_type) or db.get_workflow(svc_key) or {}
 
     return {
         "district": office_doc.get("district", district or "Khairpur Mirs"),
@@ -350,18 +355,35 @@ def generate_journey_packet(
             f"A copy of my CNIC is attached for correspondence.\n\n"
             f"Sincerely,\n{citizen_name}\nTaluka {taluka}, District {district}"
         )
-    elif service_type in ("sepco_overbilling", "ssgc_complaint"):
-        dept = "SEPCO" if service_type == "sepco_overbilling" else "SSGC"
-        letter_title = f"Formal {dept} Utility Billing / Service Complaint"
-        recipient = f"The Officer In-Charge / SDO, {office_info.get('office_name', dept + ' Sub-Division')}"
-        subject = f"Urgent Rectification of {dept} Consumer Account - Taluka {taluka}"
-        body = (
-            f"Respected Sir/Madam,\n\n"
-            f"I, {citizen_name}, resident of Taluka {taluka}, District {district}, wish to bring to your urgent attention "
-            f"an issue regarding my {dept} utility connection: {issue_summary or 'excessive/erroneous billing compared to actual meter reading.'}\n\n"
-            f"Copies of the latest bill and CNIC are attached. Kindly inspect the meter/record and issue a revised bill at the earliest.\n\n"
-            f"Sincerely,\n{citizen_name}\nTaluka {taluka}, District {district}"
+    elif service_type in ("sepco_overbilling", "ssgc_complaint", "new_electricity_meter", "new_gas_meter"):
+        dept = "SSGC" if service_type in ("ssgc_complaint", "new_gas_meter") else "SEPCO"
+        is_new_meter = service_type in ("new_electricity_meter", "new_gas_meter") or any(
+            kw in issue_summary.lower()
+            for kw in ("new meter", "new connection", "new electricity", "new gas", "nawa meter", "naya meter")
         )
+        if is_new_meter:
+            letter_title = f"Application for New {dept} Meter Connection"
+            recipient = f"The Sub-Divisional Officer (SDO) / Regional Manager, {office_info.get('office_name', dept + ' Sub-Division')}"
+            subject = f"Issuance of New {dept} Domestic Meter Connection - Taluka {taluka}"
+            body = (
+                f"Respected Sir/Madam,\n\n"
+                f"I, {citizen_name}, resident of Taluka {taluka}, District {district}, respectfully apply for a new "
+                f"{dept} domestic meter connection at my residence.\n\n"
+                f"Copies of my CNIC, property/residence proof, and neighbour's utility reference bill are attached herewith. "
+                f"Kindly process my application and issue the official Demand Notice at the earliest.\n\n"
+                f"Sincerely,\n{citizen_name}\nTaluka {taluka}, District {district}"
+            )
+        else:
+            letter_title = f"Formal {dept} Utility Billing / Service Complaint"
+            recipient = f"The Officer In-Charge / SDO, {office_info.get('office_name', dept + ' Sub-Division')}"
+            subject = f"Urgent Rectification of {dept} Consumer Account - Taluka {taluka}"
+            body = (
+                f"Respected Sir/Madam,\n\n"
+                f"I, {citizen_name}, resident of Taluka {taluka}, District {district}, wish to bring to your urgent attention "
+                f"an issue regarding my {dept} utility connection: {issue_summary or 'excessive/erroneous billing compared to actual meter reading.'}\n\n"
+                f"Copies of the latest bill and CNIC are attached. Kindly inspect the meter/record and issue a revised bill at the earliest.\n\n"
+                f"Sincerely,\n{citizen_name}\nTaluka {taluka}, District {district}"
+            )
     elif service_type == "nadra_cnic":
         letter_title = "NADRA CNIC / CRC Facilitation Summary & Verification Request"
         recipient = f"The In-Charge, {office_info.get('office_name', 'NADRA Registration Center')}"

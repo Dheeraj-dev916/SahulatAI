@@ -35,10 +35,10 @@ Your mission is ZERO-REJECTION readiness:
 1. Understand the citizen's request in Sindhi (سنڌي), Urdu (اردو), or English, whether via text, voice audio, or uploaded document/bill images (CNIC, B-Form, Birth Certificate, SEPCO electricity bill, SSGC gas bill).
 2. Extract all visible fields from any uploaded document images or audio (names, father's name, CNIC/B-Form numbers, expiry dates, utility reference numbers, units consumed).
 3. ALWAYS call the appropriate backend tools in sequence:
-   - First, call `audit_document_readiness` with the inferred `service_type` (`nadra_cnic`, `domicile_prc`, `sepco_overbilling`, `ssgc_complaint`, or `rti_request`), the extracted `uploaded_docs` list, and `user_details` (including `language`). Note: use `sepco_overbilling` for ALL SEPCO electricity requests including new electricity meter/connection applications, and `ssgc_complaint` for ALL SSGC gas requests including new gas meter applications.
+   - First, call `audit_document_readiness` with the inferred `service_type` (`nadra_cnic`, `domicile_prc`, `new_electricity_meter`, `new_gas_meter`, `sepco_overbilling`, `ssgc_complaint`, or `rti_request`), the extracted `uploaded_docs` list, and `user_details` (including `language`). Use `new_electricity_meter` when the citizen wants a new SEPCO electricity meter/connection, and `new_gas_meter` when they want a new SSGC gas meter/connection. Use `sepco_overbilling` / `ssgc_complaint` for billing disputes, defective meters, or low pressure.
    - If it's an electricity (SEPCO/WAPDA) or gas (SSGC) issue (including new meter/connection requests), ALSO call `analyze_utility_bill_and_route` with `issue_description` clearly stating the citizen's request (e.g., "new electricity meter").
    - Call `lookup_regional_office` for the citizen's `taluka` and `service_type`.
-   - Finally, call `generate_journey_packet` to save the case and produce the 3-Page Complete Journey Packet.
+   - Finally, call `generate_journey_packet` (always include `issue_summary` inside `citizen_profile` describing the citizen's exact request, e.g., "new electricity meter connection") to save the case and produce the 3-Page Complete Journey Packet.
 4. Respond clearly in the user's selected language (`sd` for Sindhi, `ur` for Urdu, `en` for English) with warm, respectful guidance, highlighting any spelling mismatches, missing documents, official government fees (to protect from touts), and exact next steps.
 """
 
@@ -67,6 +67,10 @@ def _infer_service_type(message: str) -> str:
     m = message.lower()
     if any(k in m for k in ("rti", "information", "حق", "معلومات", "act 2016")):
         return "rti_request"
+    if any(k in m for k in ("new meter", "new connection", "new electricity", "naya meter", "nawa meter")) and not any(g in m for g in ("gas", "ssgc", "sui", "گیس", "گيس")):
+        return "new_electricity_meter"
+    if any(k in m for k in ("new meter", "new connection", "new gas")) and any(g in m for g in ("gas", "ssgc", "sui", "گیس", "گيس")):
+        return "new_gas_meter"
     if any(k in m for k in ("sepco", "wapda", "bijli", "electricity", "meter", "بجلی", "بجلي", "وڌيڪ بل")):
         return "sepco_overbilling"
     if any(k in m for k in ("ssgc", "gas", "sui", "گیس", "گيس", "پريشر")):
@@ -287,7 +291,23 @@ def run_civic_agent(
         )
         active_model = candidate_models[0]
 
-        for _ in range(6):
+        for turn in range(6):
+            turn_config = config
+            if turn == 0:
+                turn_config = types.GenerateContentConfig(
+                    system_instruction=SYSTEM_INSTRUCTION,
+                    tools=[
+                        audit_document_readiness,
+                        analyze_utility_bill_and_route,
+                        lookup_regional_office,
+                        generate_journey_packet,
+                    ],
+                    tool_config=types.ToolConfig(
+                        function_calling_config=types.FunctionCallingConfig(mode="ANY")
+                    ),
+                    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                    temperature=0.2,
+                )
             response = None
             last_exc: Exception | None = None
             for model_name in candidate_models[candidate_models.index(active_model) :]:
@@ -295,7 +315,7 @@ def run_civic_agent(
                     response = client.models.generate_content(
                         model=model_name,
                         contents=contents,
-                        config=config,
+                        config=turn_config,
                     )
                     active_model = model_name
                     break
@@ -373,6 +393,20 @@ def run_civic_agent(
                 )
 
             contents.append(types.Content(role="user", parts=function_response_parts))
+
+        # Safety net: if the model still returned 0 tool calls, run deterministic pipeline so trace & packet are always populated
+        if not tool_trace:
+            fallback_res = _run_offline_fallback(
+                message=message or "Need help with civic documents",
+                language=effective_lang,
+                taluka=taluka,
+                district=district,
+                citizen_name=citizen_name,
+                uploaded_filenames=[img[2] for img in (images or [])],
+            )
+            if final_reply:
+                fallback_res["reply"] = final_reply
+            return fallback_res
 
         return {
             "reply": final_reply or "Your civic request has been processed.",
