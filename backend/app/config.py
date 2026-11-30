@@ -23,11 +23,7 @@ class Settings:
         "true",
         "yes",
     )
-    LOCAL_STORE_PATH: Path = (
-        Path("/tmp/sahulat_local_store.json")
-        if os.getenv("VERCEL")
-        else BASE_DIR / "data" / "local_store.json"
-    )
+    LOCAL_STORE_PATH: Path = BASE_DIR / "data" / "local_store.json"
     PORT: int = int(os.getenv("PORT", "8080"))
     CORS_ORIGINS: list[str] = [
         origin.strip()
